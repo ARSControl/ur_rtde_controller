@@ -8,10 +8,17 @@ float64[6] position         # Joint Position [rad]
 float64[6] velocity         # Joint Velocity [rad/s]
 float64[6] effort           # Measured Joint Torque (from Motor Currents) [Nm]
 
-float64[36] mass_matrix     # Joint Space Inertia Matrix M(q)
+string dynamics_model       # Source of mass_matrix, coriolis, jacobian, jacobian_dot: "ur" (UR controller) or "identified" (dynamics_parameters_file)
+float64[36] mass_matrix     # Joint Space Inertia Matrix M(q) ("identified": including the rotor inertia)
 float64[6] coriolis         # Coriolis and Centrifugal Torques C(q, dq) * dq [Nm]
 float64[36] jacobian        # TCP Jacobian J(q) (Active TCP, Base Frame)
 float64[36] jacobian_dot    # TCP Jacobian Time Derivative dJ(q, dq)/dt
 
 geometry_msgs/Pose tcp_pose
 geometry_msgs/Wrench tcp_wrench
+
+# Torques Added by the Driver to the Command (Zero when Disabled) and Torque Sent to the Robot [Nm]
+float64[6] friction_compensation   # Identified friction compensation (friction_model "identified")
+float64[6] gravity_correction      # g_id(q) - g_UR(q) (gravity_correction)
+float64[6] torque_sent             # Sent in the PREVIOUS cycle: saturated command + friction_compensation + gravity_correction
+                                   # (the UR controller then adds its gravity g_UR and, with friction_model "ur", its friction compensation)

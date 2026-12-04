@@ -41,6 +41,15 @@ find_package(Eigen3 REQUIRED)
 # UR_RTDE Dependencies
 find_package(ur_rtde REQUIRED)
 
+# Identified Dynamic Model (Pinocchio, Parameter Files in YAML)
+find_package(pinocchio REQUIRED)
+find_package(yaml-cpp REQUIRED)
+if(TARGET yaml-cpp::yaml-cpp)
+  set(YAML_CPP_TARGET yaml-cpp::yaml-cpp)
+else()
+  set(YAML_CPP_TARGET yaml-cpp)
+endif()
+
 # Set Cusom Messages
 set(msg_files
   "msg/CartesianPoint.msg"
@@ -81,11 +90,17 @@ target_link_libraries(joint_trajectory_sampler Eigen3::Eigen)
 
 ament_export_dependencies(rosidl_default_runtime)
 
+# UR Dynamic Model Library (Identified Parameter Files)
+add_library(ur_dynamic_model STATIC src/dynamics/ur_dynamic_model.cpp)
+target_include_directories(ur_dynamic_model PUBLIC include)
+target_link_libraries(ur_dynamic_model PUBLIC pinocchio::pinocchio Eigen3::Eigen PRIVATE ${YAML_CPP_TARGET})
+set_target_properties(ur_dynamic_model PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 # RTDE Controller - C++ Executables
 add_executable(rtde_controller src/rtde_controller/rtde_controller.cpp)
 ament_target_dependencies(rtde_controller rclcpp std_msgs sensor_msgs geometry_msgs trajectory_msgs std_srvs)
 rosidl_get_typesupport_target(rtde_controller ${PROJECT_NAME} rosidl_typesupport_cpp)
-target_link_libraries(rtde_controller ${PROJECT_NAME}__rosidl_typesupport_cpp "${cpp_typesupport_target}" ur_rtde::rtde joint_trajectory_sampler)
+target_link_libraries(rtde_controller ${PROJECT_NAME}__rosidl_typesupport_cpp "${cpp_typesupport_target}" ur_rtde::rtde joint_trajectory_sampler ur_dynamic_model)
 
 # Install C++ Executables
 install(TARGETS

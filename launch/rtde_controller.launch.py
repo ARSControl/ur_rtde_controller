@@ -15,6 +15,11 @@ def create_example_node():
         'rate':           LaunchConfiguration('rate'),
         'trajectory_start_tolerance': LaunchConfiguration('trajectory_start_tolerance'),
         'trajectory_goal_tolerance':  LaunchConfiguration('trajectory_goal_tolerance'),
+        'dynamics_parameters_file':   LaunchConfiguration('dynamics_parameters_file'),
+        'ur_gravity_parameters_file': LaunchConfiguration('ur_gravity_parameters_file'),
+        'dynamics_model':             LaunchConfiguration('dynamics_model'),
+        'friction_model':             LaunchConfiguration('friction_model'),
+        'gravity_correction':         LaunchConfiguration('gravity_correction'),
     }
 
     # Python Node + Parameters + YAML Config File
@@ -46,6 +51,11 @@ def generate_launch_description():
     joint_state_topic_arg = DeclareLaunchArgument('joint_state_topic', default_value='/joint_states')
     trajectory_start_tolerance_arg = DeclareLaunchArgument('trajectory_start_tolerance', default_value='0.001')
     trajectory_goal_tolerance_arg  = DeclareLaunchArgument('trajectory_goal_tolerance',  default_value='0.001')
+    dynamics_parameters_file_arg   = DeclareLaunchArgument('dynamics_parameters_file',   default_value='')
+    ur_gravity_parameters_file_arg = DeclareLaunchArgument('ur_gravity_parameters_file', default_value='')
+    dynamics_model_arg             = DeclareLaunchArgument('dynamics_model',             default_value='ur')
+    friction_model_arg             = DeclareLaunchArgument('friction_model',             default_value='ur')
+    gravity_correction_arg         = DeclareLaunchArgument('gravity_correction',         default_value='false')
 
     # Launch Description - Add Arguments
     launch_description.add_action(ROBOT_IP_arg)
@@ -57,6 +67,11 @@ def generate_launch_description():
     launch_description.add_action(joint_state_topic_arg)
     launch_description.add_action(trajectory_start_tolerance_arg)
     launch_description.add_action(trajectory_goal_tolerance_arg)
+    launch_description.add_action(dynamics_parameters_file_arg)
+    launch_description.add_action(ur_gravity_parameters_file_arg)
+    launch_description.add_action(dynamics_model_arg)
+    launch_description.add_action(friction_model_arg)
+    launch_description.add_action(gravity_correction_arg)
 
     # Launch Description - Add Nodes
     launch_description.add_action(create_example_node())

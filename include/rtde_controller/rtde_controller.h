@@ -40,6 +40,8 @@
 
 #include "trajectory/joint_trajectory_sampler.h"
 
+#include "dynamics/ur_dynamic_model.h"
+
 #define JOINT_LIMITS 6.28
 #define JOINT_VELOCITY_MAX 3.14
 #define JOINT_VELOCITY_MIN 0.0
@@ -69,9 +71,10 @@
 
 #define TRAJECTORY_POSITION_GAIN 1.0
 #define TRAJECTORY_VELOCITY_TOLERANCE 0.01
-#define TRAJECTORY_MIN_ACCELERATION 1.0
+#define TRAJECTORY_MIN_ACCELERATION 2.0
+#define TRAJECTORY_ACCELERATION_FACTOR 2.0
 #define TRAJECTORY_TIMEOUT_FACTOR 1.1
-#define TRAJECTORY_MIN_SETTLING_TIME 0.5
+#define TRAJECTORY_MIN_SETTLING_TIME 3.0
 
 #define TORQUE_MODE_START_TIMEOUT 1.0
 
@@ -105,7 +108,28 @@ class RTDEController : public rclcpp::Node {
         double trajectory_goal_tolerance_;
         std::vector<double> torque_limits_;
         std::atomic<bool> torque_friction_compensation_;
+        std::vector<double> torque_viscous_scale_, torque_coulomb_scale_;
         int torque_watchdog_cycles_;
+
+        // Identified Dynamic Model (Parameter Files) -> Loaded in the Constructor, Used Only by the Torque Thread
+        using Vector6 = dynamics::Vector6;
+        std::unique_ptr<dynamics::URDynamicModel> identified_model_;   // M, C, g, Jacobians and friction of the identified parameters
+        std::unique_ptr<dynamics::URDynamicModel> ur_gravity_model_;   // gravity g_UR of the UR controller
+        bool identified_dynamics_ = false;                                            // mass_matrix / coriolis / Jacobians from the identified model
+        Eigen::Vector3d tcp_offset_ = Eigen::Vector3d::Zero();                        // TCP position in the flange frame (read at torque mode start)
+
+        // Model-Based Compensation Settings -> Changed at Runtime (Parameters / Services), Read by the Torque Thread
+        struct CompensationSettings {
+            bool identified_friction = false;      // friction_model: "identified" (driver) or "ur" (UR controller scales)
+            Vector6 friction_scale = Vector6::Constant(0.8);
+            Vector6 friction_smoothing = Vector6::Constant(0.02);   // minimum tanh smoothing of the Coulomb term [rad/s]
+            bool gravity_correction = false;       // add g_id(q) - g_UR(q)
+        };
+        std::mutex compensation_mutex_;
+        CompensationSettings compensation_;
+        rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr parameter_callback_handle_;
+        rcl_interfaces::msg::SetParametersResult onParametersSet(const std::vector<rclcpp::Parameter> &parameters);
+        void loadDynamicModels();
 
         // Initialization Variables
         bool rtde_dashboard_initialized = false;
@@ -134,6 +158,7 @@ class RTDEController : public rclcpp::Node {
         bool trajectory_active_ = false;
         size_t trajectory_index_ = 0;
         double trajectory_duration_ = 0.0;
+        double trajectory_acceleration_ = TRAJECTORY_MIN_ACCELERATION;
         std::chrono::steady_clock::time_point trajectory_settling_start_;
 
         // Torque Mode -> Dedicated Real-Time Thread Synchronized with the Robot Control Cycle
@@ -202,6 +227,7 @@ class RTDEController : public rclcpp::Node {
         rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr start_torque_mode_server_;
         rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr stop_torque_mode_server_;
         rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr set_friction_compensation_server_;
+        rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr set_gravity_correction_server_;
         bool stopRobotCallback(const std_srvs::srv::Trigger::Request::SharedPtr req, std_srvs::srv::Trigger::Response::SharedPtr res);
         bool setAsyncParameterCallback(const std_srvs::srv::SetBool::Request::SharedPtr req, std_srvs::srv::SetBool::Response::SharedPtr res);
         bool startFreedriveModeCallback(const ur_rtde_controller::srv::StartFreedriveMode::Request::SharedPtr req, ur_rtde_controller::srv::StartFreedriveMode::Response::SharedPtr res);
@@ -216,6 +242,7 @@ class RTDEController : public rclcpp::Node {
         bool startTorqueModeCallback(const std_srvs::srv::Trigger::Request::SharedPtr req, std_srvs::srv::Trigger::Response::SharedPtr res);
         bool stopTorqueModeCallback(const std_srvs::srv::Trigger::Request::SharedPtr req, std_srvs::srv::Trigger::Response::SharedPtr res);
         bool setFrictionCompensationCallback(const std_srvs::srv::SetBool::Request::SharedPtr req, std_srvs::srv::SetBool::Response::SharedPtr res);
+        bool setGravityCorrectionCallback(const std_srvs::srv::SetBool::Request::SharedPtr req, std_srvs::srv::SetBool::Response::SharedPtr res);
         bool currentPositionRobotiQGripperCallback(const ur_rtde_controller::srv::GetGripperPosition::Request::SharedPtr req, ur_rtde_controller::srv::GetGripperPosition::Response::SharedPtr res);
 
         // Movement Functions
@@ -225,7 +252,14 @@ class RTDEController : public rclcpp::Node {
 
         // Torque Mode Functions
         void torqueControlLoop();
-        void publishRobotDynamics();
+        struct TorqueCompensation {
+            Vector6 friction = Vector6::Zero();   // identified friction compensation added to the command
+            Vector6 gravity = Vector6::Zero();    // gravity correction g_id - g_UR added to the command
+            std::vector<double> viscous_scale, coulomb_scale;   // UR friction compensation scales for directTorque
+        };
+        TorqueCompensation computeTorqueCompensation(const std::vector<double> &q, const std::vector<double> &dq);
+        void publishRobotDynamics(const std::vector<double> &q, const std::vector<double> &dq, const std::vector<double> &tau,
+                                  const TorqueCompensation &compensation, const std::vector<double> &torque_sent);
         void stopTorqueMode();
         void publishTorqueModeActive(bool active);
         bool isTorqueModeActive(const std::string &command);

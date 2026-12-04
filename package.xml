@@ -25,6 +25,9 @@
   <buildtool_depend>ament_cmake_python</buildtool_depend>
 
   <!-- ROS Dependancies -->
+  <depend>ur_rtde</depend>
+  <depend>pinocchio</depend>
+  <depend>yaml-cpp</depend>
   <depend>rclcpp</depend>
   <depend>rclpy</depend>
 

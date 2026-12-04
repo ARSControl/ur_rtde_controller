@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <stdexcept>
 
+
 double durationToSec(rclcpp::Duration duration) {
     return duration.seconds();
 }
@@ -21,6 +22,15 @@ RTDEController::RTDEController(): Node ("ur_rtde_controller") {
     declare_parameter<std::vector<double>>("torque_limits", {50.0, 50.0, 25.0, 10.0, 10.0, 10.0});
     declare_parameter<int>("torque_watchdog_cycles", 5);
     declare_parameter<bool>("torque_friction_compensation", true);
+    declare_parameter<std::vector<double>>("torque_viscous_scale", {0.9, 0.9, 0.8, 0.9, 0.9, 0.9});
+    declare_parameter<std::vector<double>>("torque_coulomb_scale", {0.8, 0.8, 0.7, 0.8, 0.8, 0.8});
+    declare_parameter<std::string>("dynamics_parameters_file", "");
+    declare_parameter<std::string>("ur_gravity_parameters_file", "");
+    declare_parameter<std::string>("dynamics_model", "ur");
+    declare_parameter<std::string>("friction_model", "ur");
+    declare_parameter<std::vector<double>>("identified_friction_scale", {0.8, 0.8, 0.8, 0.8, 0.8, 0.8});
+    declare_parameter<std::vector<double>>("identified_friction_smoothing", {0.02, 0.02, 0.02, 0.08, 0.08, 0.08});
+    declare_parameter<bool>("gravity_correction", false);
 
     // Load Parameters
     bool asynchronous;
@@ -38,6 +48,13 @@ RTDEController::RTDEController(): Node ("ur_rtde_controller") {
     if(!get_parameter_or("torque_friction_compensation", torque_friction_compensation, true)) {RCLCPP_ERROR_STREAM(get_logger(), "Failed To Get \"torque_friction_compensation\" Param. Using Default: " << torque_friction_compensation);}
     asynchronous_ = asynchronous;
     torque_friction_compensation_ = torque_friction_compensation;
+    torque_viscous_scale_ = get_parameter("torque_viscous_scale").as_double_array();
+    torque_coulomb_scale_ = get_parameter("torque_coulomb_scale").as_double_array();
+    if (torque_viscous_scale_.size() != 6 || torque_coulomb_scale_.size() != 6) throw std::invalid_argument("torque_viscous_scale / torque_coulomb_scale Must Have 6 Elements");
+    for (size_t j = 0; j < 6; j++) {torque_viscous_scale_[j] = std::clamp(torque_viscous_scale_[j], 0.0, 1.0); torque_coulomb_scale_[j] = std::clamp(torque_coulomb_scale_[j], 0.0, 1.0);}
+
+    // Identified Dynamic Model and Model-Based Compensation (Throws on Inconsistent Params)
+    loadDynamicModels();
 
     // Check Torque Mode Params
     if (torque_limits_.size() != 6 || std::any_of(torque_limits_.begin(), torque_limits_.end(), [](double limit) {return !(limit > 0.0);}))
@@ -57,8 +74,21 @@ RTDEController::RTDEController(): Node ("ur_rtde_controller") {
     oss << "Rate:               " << rate_ << " Hz\n";
     oss << "Torque Limits:      [" << torque_limits_[0] << ", " << torque_limits_[1] << ", " << torque_limits_[2] << ", " << torque_limits_[3] << ", " << torque_limits_[4] << ", " << torque_limits_[5] << "] Nm\n";
     oss << "Torque Watchdog:    " << torque_watchdog_cycles_ << " Cycles\n";
-    oss << "Friction Comp.:     " << torque_friction_compensation_;
+    oss << "Friction Comp.:     " << torque_friction_compensation_ << " (Viscous Scale: [" << torque_viscous_scale_[0];
+    for (size_t j = 1; j < 6; j++) oss << ", " << torque_viscous_scale_[j];
+    oss << "], Coulomb Scale: [" << torque_coulomb_scale_[0];
+    for (size_t j = 1; j < 6; j++) oss << ", " << torque_coulomb_scale_[j];
+    oss << "])\n";
+    oss << "Dynamics Model:     " << (identified_dynamics_ ? "identified" : "ur") << "\n";
+    oss << "Friction Model:     " << (compensation_.identified_friction ? "identified" : "ur");
+    if (compensation_.identified_friction) oss << " (Scale: [" << compensation_.friction_scale.transpose() << "])";
+    oss << "\nGravity Correction: " << compensation_.gravity_correction;
+    if (identified_model_) oss << "\nParameters File:    " << get_parameter("dynamics_parameters_file").as_string();
+    if (ur_gravity_model_) oss << "\nUR Gravity File:    " << get_parameter("ur_gravity_parameters_file").as_string();
     RCLCPP_INFO(get_logger(), "%s", oss.str().c_str());
+
+    // Runtime Changes of the Compensation (ros2 param set): friction_model, identified_friction_scale, gravity_correction
+    parameter_callback_handle_ = add_on_set_parameters_callback(std::bind(&RTDEController::onParametersSet, this, std::placeholders::_1));
 
     // Initialize Robot
     while (rclcpp::ok() && !robot_initialized) {
@@ -208,6 +238,7 @@ RTDEController::RTDEController(): Node ("ur_rtde_controller") {
     start_torque_mode_server_   = create_service<std_srvs::srv::Trigger>("/ur_rtde/torque_mode/start", std::bind(&RTDEController::startTorqueModeCallback, this,std::placeholders::_1, std::placeholders::_2));
     stop_torque_mode_server_    = create_service<std_srvs::srv::Trigger>("/ur_rtde/torque_mode/stop", std::bind(&RTDEController::stopTorqueModeCallback, this,std::placeholders::_1, std::placeholders::_2));
     set_friction_compensation_server_ = create_service<std_srvs::srv::SetBool>("/ur_rtde/torque_mode/set_friction_compensation", std::bind(&RTDEController::setFrictionCompensationCallback, this,std::placeholders::_1, std::placeholders::_2));
+    set_gravity_correction_server_    = create_service<std_srvs::srv::SetBool>("/ur_rtde/torque_mode/set_gravity_correction", std::bind(&RTDEController::setGravityCorrectionCallback, this,std::placeholders::_1, std::placeholders::_2));
 
     rclcpp::sleep_for(std::chrono::seconds(1));
     std::cout << std::endl;
@@ -318,6 +349,9 @@ void RTDEController::jointTrajectoryCallback(const trajectory_msgs::msg::JointTr
         trajectory_ = std::move(sampled);
         trajectory_index_ = 0;
         trajectory_duration_ = duration;
+        // speedJ Acceleration: Fixed for the Whole Trajectory (the Instantaneous |ddq_ref| Drops to Zero at Every Sign Change and
+        // Saturates the Tracking) with Margin for the Position Correction
+        trajectory_acceleration_ = std::clamp(TRAJECTORY_ACCELERATION_FACTOR * max_acceleration, TRAJECTORY_MIN_ACCELERATION, JOINT_ACCELERATION_MAX);
         trajectory_active_ = true;
     }
 
@@ -922,14 +956,13 @@ void RTDEController::moveTrajectory()
     Eigen::VectorXd q = Eigen::Map<Eigen::VectorXd>(actual_joint_position.data(), actual_joint_position.size());
 
     Eigen::VectorXd desired_velocity;
-    double acceleration = TRAJECTORY_MIN_ACCELERATION;
+    const double acceleration = trajectory_acceleration_;
 
     if (trajectory_index_ < trajectory_.size())
     {
         // Tracking -> Feedforward Velocity + Position Correction
         const size_t k = trajectory_index_++;
         desired_velocity = trajectory_.velocity[k] + TRAJECTORY_POSITION_GAIN * (trajectory_.position[k] - q);
-        acceleration = std::max(trajectory_.acceleration[k].cwiseAbs().maxCoeff(), TRAJECTORY_MIN_ACCELERATION);
 
         // Last Sample Sent -> Start the Settling Timer (Wall Clock, Independent of Loop Overruns)
         if (trajectory_index_ == trajectory_.size()) trajectory_settling_start_ = std::chrono::steady_clock::now();
@@ -1056,12 +1089,118 @@ bool RTDEController::stopTorqueModeCallback(const std::shared_ptr<std_srvs::srv:
 
 bool RTDEController::setFrictionCompensationCallback(const std::shared_ptr<std_srvs::srv::SetBool::Request> request, std::shared_ptr<std_srvs::srv::SetBool::Response> response)
 {
-    // Enable / Disable the UR Internal Friction Compensation -> Applied from the Next Torque Command
+    // Enable / Disable the Friction Compensation (UR Internal or Identified, see friction_model) -> Applied from the Next Torque Command
     torque_friction_compensation_ = request->data;
     RCLCPP_WARN(get_logger(), "Torque Mode Friction Compensation: %s\n", request->data ? "Enabled" : "Disabled");
 
     response->success = true;
     return true;
+}
+
+bool RTDEController::setGravityCorrectionCallback(const std::shared_ptr<std_srvs::srv::SetBool::Request> request, std::shared_ptr<std_srvs::srv::SetBool::Response> response)
+{
+    // Same Checks as the "gravity_correction" Param -> Applied from the Next Torque Command
+    const auto result = set_parameter(rclcpp::Parameter("gravity_correction", static_cast<bool>(request->data)));
+    response->success = result.successful;
+    response->message = result.reason;
+    return true;
+}
+
+void RTDEController::loadDynamicModels()
+{
+    const std::string parameters_file = get_parameter("dynamics_parameters_file").as_string();
+    const std::string ur_gravity_file = get_parameter("ur_gravity_parameters_file").as_string();
+
+    // Identified Model -> M, C, g, Jacobians and the Friction
+    if (!parameters_file.empty()) identified_model_ = std::make_unique<dynamics::URDynamicModel>(parameters_file);
+
+    // UR Controller Gravity (Same File Format, Only Its Gravity is Used) -> Gravity Correction g_id - g_UR
+    if (!ur_gravity_file.empty()) ur_gravity_model_ = std::make_unique<dynamics::URDynamicModel>(ur_gravity_file);
+
+    const std::string dynamics_model = get_parameter("dynamics_model").as_string();
+    if (dynamics_model != "ur" && dynamics_model != "identified") throw std::invalid_argument("\"dynamics_model\" Param Must Be \"ur\" or \"identified\"");
+    if (dynamics_model == "identified" && !identified_model_) throw std::invalid_argument("\"dynamics_model\": \"identified\" Requires \"dynamics_parameters_file\"");
+    identified_dynamics_ = dynamics_model == "identified";
+
+    // Initial Compensation Settings -> Same Checks as at Runtime
+    const auto result = onParametersSet({get_parameter("friction_model"), get_parameter("identified_friction_scale"), get_parameter("identified_friction_smoothing"), get_parameter("gravity_correction")});
+    if (!result.successful) throw std::invalid_argument(result.reason);
+}
+
+rcl_interfaces::msg::SetParametersResult RTDEController::onParametersSet(const std::vector<rclcpp::Parameter> &parameters)
+{
+    rcl_interfaces::msg::SetParametersResult result;
+    result.successful = true;
+
+    CompensationSettings settings;
+    {std::lock_guard<std::mutex> lock(compensation_mutex_); settings = compensation_;}
+
+    for (const auto &parameter : parameters)
+    {
+        const std::string &name = parameter.get_name();
+        if (name == "friction_model")
+        {
+            const std::string value = parameter.as_string();
+            if (value != "ur" && value != "identified") {result.successful = false; result.reason = "friction_model Must Be \"ur\" or \"identified\"";}
+            else if (value == "identified" && !identified_model_) {result.successful = false; result.reason = "friction_model \"identified\" Requires dynamics_parameters_file";}
+            else settings.identified_friction = value == "identified";
+        }
+        else if (name == "identified_friction_scale")
+        {
+            const std::vector<double> value = parameter.as_double_array();
+            if (value.size() != 6 || std::any_of(value.begin(), value.end(), [](double v) {return v < 0.0 || v > 1.0;}))
+                {result.successful = false; result.reason = "identified_friction_scale Must Contain 6 Values in [0, 1]";}
+            else for (int j = 0; j < 6; j++) settings.friction_scale(j) = value[j];
+        }
+        else if (name == "identified_friction_smoothing")
+        {
+            const std::vector<double> value = parameter.as_double_array();
+            if (value.size() != 6 || std::any_of(value.begin(), value.end(), [](double v) {return !(v >= 0.0);}))
+                {result.successful = false; result.reason = "identified_friction_smoothing Must Contain 6 Values >= 0";}
+            else for (int j = 0; j < 6; j++) settings.friction_smoothing(j) = value[j];
+        }
+        else if (name == "gravity_correction")
+        {
+            const bool value = parameter.as_bool();
+            if (value && (!identified_model_ || !ur_gravity_model_)) {result.successful = false; result.reason = "gravity_correction Requires dynamics_parameters_file and ur_gravity_parameters_file";}
+            else settings.gravity_correction = value;
+        }
+        else if (name == "dynamics_parameters_file" || name == "ur_gravity_parameters_file" || name == "dynamics_model")
+            {result.successful = false; result.reason = name + " Can Only Be Set at Startup";}
+        if (!result.successful) return result;
+    }
+
+    {std::lock_guard<std::mutex> lock(compensation_mutex_); compensation_ = settings;}
+    if (parameter_callback_handle_)   // runtime change (not the startup call)
+    {
+        std::ostringstream oss;
+        oss << "Torque Mode Compensation: Friction Model " << (settings.identified_friction ? "identified" : "ur")
+            << " (Scale [" << settings.friction_scale.transpose() << "], Smoothing [" << settings.friction_smoothing.transpose()
+            << "] rad/s) | Gravity Correction " << (settings.gravity_correction ? "On" : "Off");
+        RCLCPP_WARN(get_logger(), "%s\n", oss.str().c_str());
+    }
+    return result;
+}
+
+RTDEController::TorqueCompensation RTDEController::computeTorqueCompensation(const std::vector<double> &q, const std::vector<double> &dq)
+{
+    static const std::vector<double> no_friction_compensation(6, 0.0);
+
+    CompensationSettings settings;
+    {std::lock_guard<std::mutex> lock(compensation_mutex_); settings = compensation_;}
+    const bool friction_compensation = torque_friction_compensation_;
+
+    TorqueCompensation compensation;
+    const Vector6 q_ = Eigen::Map<const Vector6>(q.data()), dq_ = Eigen::Map<const Vector6>(dq.data());
+
+    // Friction: Identified Model in the Driver (UR Scales Zero) or UR Internal Model, Both Switched by torque_friction_compensation
+    if (friction_compensation && settings.identified_friction) compensation.friction = settings.friction_scale.cwiseProduct(identified_model_ -> friction(dq_, settings.friction_smoothing));
+    compensation.viscous_scale = friction_compensation && !settings.identified_friction ? torque_viscous_scale_ : no_friction_compensation;
+    compensation.coulomb_scale = friction_compensation && !settings.identified_friction ? torque_coulomb_scale_ : no_friction_compensation;
+
+    // Gravity: the UR Controller Adds g_UR -> Add g_id - g_UR
+    if (settings.gravity_correction) compensation.gravity = identified_model_ -> gravity(q_) - ur_gravity_model_ -> gravity(q_);
+    return compensation;
 }
 
 void RTDEController::stopTorqueMode()
@@ -1079,39 +1218,64 @@ void RTDEController::publishTorqueModeActive(bool active)
     torque_mode_active_pub_ -> publish(msg);
 }
 
-void RTDEController::publishRobotDynamics()
+void RTDEController::publishRobotDynamics(const std::vector<double> &q, const std::vector<double> &dq, const std::vector<double> &tau,
+                                          const TorqueCompensation &compensation, const std::vector<double> &torque_sent)
 {
     ur_rtde_controller::msg::RobotDynamics msg;
     msg.header.stamp = now();
 
-    // Joint State from the RTDE Receive Interface
-    std::vector<double> q   = rtde_receive_ -> getActualQ();
-    std::vector<double> dq  = rtde_receive_ -> getActualQd();
-    std::vector<double> tau = rtde_receive_ -> getActualCurrentAsTorque();
-
-    // Dynamics from the Robot Controller, Computed on the Same Joint State
-    std::vector<double> M    = rtde_control_ -> getMassMatrix(q);
-    std::vector<double> C    = rtde_control_ -> getCoriolisAndCentrifugalTorques(q, dq);
-    std::vector<double> J    = rtde_control_ -> getJacobian(q);
-    std::vector<double> Jdot = rtde_control_ -> getJacobianTimeDerivative(q, dq);
-
-    if (q.size() != 6 || dq.size() != 6 || tau.size() != 6 || M.size() != 36 || C.size() != 6 || J.size() != 36 || Jdot.size() != 36)
-        throw std::runtime_error("Unexpected Robot Dynamics Size (PolyScope >= 5.23 Required)");
-
     std::copy(q.begin(), q.end(), msg.position.begin());
     std::copy(dq.begin(), dq.end(), msg.velocity.begin());
     std::copy(tau.begin(), tau.end(), msg.effort.begin());
-    std::copy(C.begin(), C.end(), msg.coriolis.begin());
 
-    // UR Matrices are Column-Major -> Message Matrices are Row-Major
-    for (size_t row = 0; row < 6; row++)
+    // Mass Matrix, Coriolis and TCP Jacobians: Identified Model (Computed Here, Same Kinematics as the Controller, TCP
+    // Offset Read at Torque Mode Start) or Robot Controller (One Request per Quantity, ~4 ms Each -> Slow Control Cycle)
+    msg.dynamics_model = identified_dynamics_ ? "identified" : "ur";
+    if (identified_dynamics_)
     {
-        for (size_t col = 0; col < 6; col++)
+        const Vector6 q_ = Eigen::Map<const Vector6>(q.data()), dq_ = Eigen::Map<const Vector6>(dq.data());
+        const dynamics::Matrix6 M = identified_model_ -> massMatrix(q_);
+        const Vector6 C = identified_model_ -> coriolis(q_, dq_);
+        dynamics::Matrix6 J, Jdot;
+        identified_model_ -> tcpJacobian(q_, dq_, tcp_offset_, J, Jdot);
+        for (size_t row = 0; row < 6; row++)
         {
-            msg.mass_matrix[row * 6 + col]  = M[col * 6 + row];
-            msg.jacobian[row * 6 + col]     = J[col * 6 + row];
-            msg.jacobian_dot[row * 6 + col] = Jdot[col * 6 + row];
+            msg.coriolis[row] = C(row);
+            for (size_t col = 0; col < 6; col++)
+            {
+                msg.mass_matrix[row * 6 + col]  = M(row, col);
+                msg.jacobian[row * 6 + col]     = J(row, col);
+                msg.jacobian_dot[row * 6 + col] = Jdot(row, col);
+            }
         }
+    }
+    else
+    {
+        std::vector<double> M    = rtde_control_ -> getMassMatrix(q);
+        std::vector<double> C    = rtde_control_ -> getCoriolisAndCentrifugalTorques(q, dq);
+        std::vector<double> J    = rtde_control_ -> getJacobian(q);
+        std::vector<double> Jdot = rtde_control_ -> getJacobianTimeDerivative(q, dq);
+        if (M.size() != 36 || C.size() != 6 || J.size() != 36 || Jdot.size() != 36) throw std::runtime_error("Unexpected Robot Dynamics Size (PolyScope >= 5.23 Required)");
+        std::copy(C.begin(), C.end(), msg.coriolis.begin());
+
+        // UR Matrices are Column-Major -> Message Matrices are Row-Major
+        for (size_t row = 0; row < 6; row++)
+        {
+            for (size_t col = 0; col < 6; col++)
+            {
+                msg.mass_matrix[row * 6 + col]  = M[col * 6 + row];
+                msg.jacobian[row * 6 + col]     = J[col * 6 + row];
+                msg.jacobian_dot[row * 6 + col] = Jdot[col * 6 + row];
+            }
+        }
+    }
+
+    // Torques Added by the Driver and Torque Sent in the Previous Cycle
+    for (size_t j = 0; j < 6; j++)
+    {
+        msg.friction_compensation[j] = compensation.friction(j);
+        msg.gravity_correction[j]    = compensation.gravity(j);
+        msg.torque_sent[j]           = torque_sent[j];
     }
 
     // TCP Pose and Wrench
@@ -1126,12 +1290,20 @@ void RTDEController::publishRobotDynamics()
 void RTDEController::torqueControlLoop()
 {
     const auto start_time = std::chrono::steady_clock::now();
-    std::vector<double> torque(6, 0.0);
+    std::vector<double> torque(6, 0.0), torque_sent(6, 0.0);
     bool command_received = false;
     int missed_cycles = 0;
     std::string exit_reason;
 
     try {
+
+        // TCP Offset (Position in the Flange Frame) for the Identified-Model Jacobians
+        if (identified_dynamics_)
+        {
+            const std::vector<double> tcp = rtde_control_ -> getTCPOffset();
+            if (tcp.size() != 6) throw std::runtime_error("Unexpected TCP Offset Size");
+            tcp_offset_ = Eigen::Vector3d(tcp[0], tcp[1], tcp[2]);
+        }
 
         while (torque_mode_active_ && rclcpp::ok())
         {
@@ -1141,8 +1313,15 @@ void RTDEController::torqueControlLoop()
             // Exit on Emergency / Protective Stop
             if (rtde_receive_ -> isEmergencyStopped() || rtde_receive_ -> isProtectiveStopped()) {exit_reason = "Emergency / Protective Stop"; break;}
 
-            // Publish the Robot State and Dynamics for the External Controller
-            publishRobotDynamics();
+            // Robot State from the RTDE Receive Interface
+            const std::vector<double> q   = rtde_receive_ -> getActualQ();
+            const std::vector<double> dq  = rtde_receive_ -> getActualQd();
+            const std::vector<double> tau = rtde_receive_ -> getActualCurrentAsTorque();
+            if (q.size() != 6 || dq.size() != 6 || tau.size() != 6) throw std::runtime_error("Unexpected Robot State Size");
+
+            // Model-Based Compensation on This State, then Publish the Robot State and Dynamics for the External Controller
+            const TorqueCompensation compensation = computeTorqueCompensation(q, dq);
+            publishRobotDynamics(q, dq, tau, compensation, torque_sent);
 
             // Get the Latest Command
             bool new_command = false;
@@ -1168,15 +1347,20 @@ void RTDEController::torqueControlLoop()
                 continue;
             }
 
-            // Saturate and Send the Torque Command
+            // Saturate the Torque Command, then Add the Model-Based Compensation (Identified Friction, Gravity Correction)
             std::vector<double> torque_command(6);
             for (size_t j = 0; j < 6; j++)
             {
                 torque_command[j] = std::clamp(torque[j], -torque_limits_[j], torque_limits_[j]);
                 if (torque_command[j] != torque[j]) RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000, "Joint %zu Torque Saturated: %.2f -> %.2f Nm\n", j, torque[j], torque_command[j]);
+                torque_command[j] += compensation.friction(j) + compensation.gravity(j);
             }
 
-            if (!rtde_control_ -> directTorque(torque_command, torque_friction_compensation_)) {exit_reason = "directTorque Failed"; break;}
+            // UR Friction Compensation (PolyScope >= 5.26): Scales in [0, 1] of the Viscous / Coulomb Terms of the UR Friction Model
+            // (Zero with the Identified Friction Model or Compensation Disabled)
+            if (!rtde_control_ -> directTorque(torque_command, compensation.viscous_scale, compensation.coulomb_scale))
+                {exit_reason = "directTorque Failed"; break;}
+            torque_sent = torque_command;
 
             // Wait the End of the Robot Control Cycle
             rtde_control_ -> waitPeriod(t_cycle_start);

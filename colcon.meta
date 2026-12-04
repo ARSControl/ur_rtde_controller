@@ -1,0 +1,7 @@
+{
+    "names": {
+        "ur_rtde": {
+            "cmake-args": ["-DPYTHON_BINDINGS=OFF", "-DEXAMPLES=OFF", "-DCMAKE_BUILD_TYPE=Release"]
+        }
+    }
+}
