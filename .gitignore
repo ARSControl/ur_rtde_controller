@@ -49,11 +49,8 @@ Thumbs.db
 *.wmv
 
 # Other folders
-!/test/
+
+# Version test sources; local recordings and results stay outside Git.
 /test/*
-!/test/test_velocity_command_watchdog.cpp
-!/test/test_rtde_output_capture.py
-!/test/test_rtde_feedback_core.py
-!/test/test_rtde_feedback_node.py
-!/test/test_installed_collector_import.py
-test/
+!/test/test_*.py
+!/test/test_*.cpp
