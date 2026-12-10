@@ -69,9 +69,39 @@ If you want to add a new robot, follow these steps:
 
 - To use the RobotiQ Gripper remember to Activate it from the TP `UR+` Interface
 
-- Launch RTDE Controller
+- Launch RTDE Controller with a robot profile (see below), or with the IP only
 
-        ros2 launch ur_rtde_controller rtde_controller.launch.py ROBOT_IP:=192.168.xx.xx enable_gripper:=true/false
+        ros2 launch ur_rtde_controller rtde_controller.launch.py robot:=<name> [enable_gripper:=true ...]
+        ros2 launch ur_rtde_controller rtde_controller.launch.py ROBOT_IP:=192.168.xx.xx [enable_gripper:=true ...]
+
+### Robot Profiles
+
+A robot profile collects everything that belongs to one physical robot, in `config/robots/<name>/`:
+
+| File | Content | When missing |
+| --- | --- | --- |
+| `robot.yaml` | driver parameters of the robot (`ROBOT_IP`, `ft_sensor`, friction compensation tuning, ...), ROS 2 parameter file | required |
+| `dynamics.yaml` | identified dynamic parameters -> `dynamics_model: identified`, `friction_model: identified` | UR model and UR friction compensation |
+| `ur_gravity.yaml` | UR controller gravity model -> `gravity_correction: true` | no gravity correction |
+| `identification.yaml` | cell of the robot for `ur_dynamics_identification` (robot model, joint ranges, obstacles); not read by the driver | - |
+
+`robot:=<name>` loads the profile; the launch file prints what it found. Precedence: node defaults < files found in the
+profile < `robot.yaml` < launch arguments given explicitly (e.g. `robot:=<name> gravity_correction:=false`).
+Profiles folder: `robots_dir:=<folder>`, else the environment variable `UR_ROBOTS_DIR`, else `config/robots` of this
+package as installed (rebuild after changing a profile). With
+`export UR_ROBOTS_DIR=~/ur_ws/src/ur_rtde_controller/config/robots` the driver and the identification tools use the
+profiles of the source folder directly. Without `robot` the launch requires `ROBOT_IP`.
+
+Profiles in this repository:
+
+| Name | Robot | IP | Identified model |
+| --- | --- | --- | --- |
+| `ur10e_arscontrol` | UR10e, ARSControl lab (PolyScope 5.26, no F/T sensor) | 192.168.2.40 | yes (2026-12-04) |
+
+New profile: create the folder with a `robot.yaml` (copy an existing one and change `ROBOT_IP`): the driver works
+with the UR model. To identify the robot, follow "New Robot" in
+[`ur_dynamics_identification`](https://github.com/ARSControl/ur_dynamics_identification). Its last step
+(`export_robot_profile`) writes `dynamics.yaml` and `ur_gravity.yaml` in the profile. It is not a dependency of this driver.
 
 ## Joint Trajectory Controller
 
@@ -103,7 +133,7 @@ Parameters: `torque_limits` (default `[50, 50, 25, 10, 10, 10]` Nm, set them for
 
 ### Identified Dynamic Model (Optional)
 
-The driver can use a dynamic model identified on your robot: a YAML parameter file (DH table, link inertial parameters, rotor inertia, friction; convention `ur_dh_joint_frames`), computed in the driver with Pinocchio (`src/dynamics/ur_dynamic_model.cpp`). The files are written by the identification tools (`retrieve`, `fit_ur_gravity` of `ur_dynamics_identification`), which are not a dependency of the driver. Without the files nothing changes.
+The driver can use a dynamic model identified on your robot: a YAML parameter file (DH table, link inertial parameters, rotor inertia, friction; convention `ur_dh_joint_frames`), computed in the driver with Pinocchio (`src/dynamics/ur_dynamic_model.cpp`). The files are written by the identification tools (`export_robot_profile` of `ur_dynamics_identification`), which are not a dependency of the driver. Without the files nothing changes. Usually they are part of a robot profile (see [Robot Profiles](#robot-profiles)), which sets the parameters below: the explicit parameters are for files outside a profile.
 
 - `dynamics_parameters_file`: identified parameters (links, rotor inertia, friction).
 - `ur_gravity_parameters_file`: gravity model of the UR controller, `g_UR(q)`, same file format (only its gravity is used), reconstructed from recorded `target_moment` at rest (the UR controller adds `g_UR` in torque mode but does not expose it).
@@ -114,6 +144,8 @@ The driver can use a dynamic model identified on your robot: a YAML parameter fi
 
 Torque sent to the robot: `clamp(command, torque_limits) + friction_compensation + gravity_correction` (the UR controller then adds `g_UR` and, with `friction_model: ur`, its own friction compensation). `RobotDynamics` reports `dynamics_model`, `friction_compensation`, `gravity_correction` and `torque_sent` (sent in the previous cycle). With both compensations on and `dynamics_model: identified`, the robot seen from the command is `M(q) ddq + C(q, dq) dq ≈ tau_cmd + tau_ext` with the identified `M` and `C`, up to the friction left by the scale.
 
+    ros2 launch ur_rtde_controller rtde_controller.launch.py robot:=ur10e_arscontrol      # profile: all of the below
+
     ros2 launch ur_rtde_controller rtde_controller.launch.py ROBOT_IP:=<ip> ft_sensor:=false \
-        dynamics_parameters_file:=<dir>/ur10e_parameters.yaml ur_gravity_parameters_file:=<dir>/ur10e_ur_gravity.yaml \
+        dynamics_parameters_file:=<dir>/dynamics.yaml ur_gravity_parameters_file:=<dir>/ur_gravity.yaml \
         dynamics_model:=identified friction_model:=identified gravity_correction:=true

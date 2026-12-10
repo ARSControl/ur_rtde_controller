@@ -11,7 +11,7 @@ double durationToSec(rclcpp::Duration duration) {
 RTDEController::RTDEController(): Node ("ur_rtde_controller") {
 
     // Declare Parameters
-    declare_parameter<std::string>("ROBOT_IP", std::string("192.168.2.30"));
+    declare_parameter<std::string>("ROBOT_IP", std::string(""));
     declare_parameter<bool>("enable_gripper", false);
     declare_parameter<bool>("asynchronous", false);
     declare_parameter<bool>("limit_acc", true);
@@ -34,7 +34,8 @@ RTDEController::RTDEController(): Node ("ur_rtde_controller") {
 
     // Load Parameters
     bool asynchronous;
-    if(!get_parameter_or("ROBOT_IP", ROBOT_IP, std::string("192.168.2.30"))) {RCLCPP_ERROR_STREAM(get_logger(), "Failed To Get \"ROBOT_IP\" Param. Using Default: " << ROBOT_IP);}
+    ROBOT_IP = get_parameter("ROBOT_IP").as_string();
+    if (ROBOT_IP.empty()) throw std::invalid_argument("\"ROBOT_IP\" Param Not Set: launch with robot:=<name> or ROBOT_IP:=<ip>");
     if(!get_parameter_or("enable_gripper", enable_gripper_, false)) {RCLCPP_ERROR_STREAM(get_logger(), "Failed To Get \"gripper_enabled\" Param. Using Default: " << enable_gripper_);}
     if(!get_parameter_or("asynchronous", asynchronous, false)) {RCLCPP_ERROR_STREAM(get_logger(), "Failed To Get \"asynchronous\" Param. Using Default: " << asynchronous);}
     if(!get_parameter_or("limit_acc", limit_acc_, true)) {RCLCPP_ERROR_STREAM(get_logger(), "Failed To Get \"limit_acc\" Param. Using Default: " << limit_acc_);}

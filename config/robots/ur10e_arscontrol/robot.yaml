@@ -1,0 +1,14 @@
+# Robot profile: UR10e, ARSControl lab (PolyScope 5.26, no F/T sensor, no tool)
+#
+# Driver parameters of this robot (ROS 2 parameter file). The launch file loads it with
+#   ros2 launch ur_rtde_controller rtde_controller.launch.py robot:=ur10e_arscontrol
+# and also loads dynamics.yaml / ur_gravity.yaml of this folder when present (identified model, friction and gravity
+# correction on). Launch arguments given explicitly override the values below.
+/**:
+  ros__parameters:
+    ROBOT_IP: 192.168.2.40
+    ft_sensor: false
+    # Tested on the robot 2026-12-04 (zero torque and joint impedance): stable with scale 0.9 and the wrist smoothing
+    # 0.08 rad/s (0.02 on the wrists gives a ~6 Hz limit cycle at scale >= 0.85)
+    identified_friction_scale: [0.9, 0.9, 0.9, 0.9, 0.9, 0.9]
+    identified_friction_smoothing: [0.02, 0.02, 0.02, 0.08, 0.08, 0.08]
