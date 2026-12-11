@@ -83,15 +83,12 @@ A robot profile collects everything that belongs to one physical robot, in `conf
 | `robot.yaml` | driver parameters of the robot (`ROBOT_IP`, `ft_sensor`, friction compensation tuning, ...), ROS 2 parameter file | required |
 | `dynamics.yaml` | identified dynamic parameters -> `dynamics_model: identified`, `friction_model: identified` | UR model and UR friction compensation |
 | `ur_gravity.yaml` | UR controller gravity model -> `gravity_correction: true` | no gravity correction |
-| `identification.yaml` | cell of the robot for `ur_dynamics_identification` (robot model, joint ranges, obstacles); not read by the driver | - |
 
 `robot:=<name>` loads the profile; the launch file prints what it found. Precedence: node defaults < files found in the
 profile < `robot.yaml` < launch arguments given explicitly (e.g. `robot:=<name> gravity_correction:=false`).
 Profiles folder: `robots_dir:=<folder>`, else the environment variable `UR_ROBOTS_DIR`, else `config/robots` of this
-package. The build installs `config/robots` as a **link to the source folder**: profiles created or updated by
-`ur_dynamics_identification` (`identify_robot <name> --init <model> --ip <ip>`, identification results) land in this
-repository and are used at the next launch, without a rebuild. `-DUR_ROBOTS_INSTALL_COPY=ON` installs a copy instead
-(deployment without the sources). Without `robot` the launch requires `ROBOT_IP`.
+package as installed: **rebuild the driver after adding or changing a profile**. Without `robot` the launch requires
+`ROBOT_IP`.
 
 Profiles in this repository:
 
@@ -100,9 +97,10 @@ Profiles in this repository:
 | `ur10e` | UR10e, ARSControl lab (PolyScope 5.26, no F/T sensor) | 192.168.2.40 | yes (2026-12-04) |
 
 New profile: create the folder with a `robot.yaml` (copy an existing one and change `ROBOT_IP`): the driver works
-with the UR model. To identify the robot, follow "New Robot" in
-[`ur_dynamics_identification`](https://github.com/ARSControl/ur_dynamics_identification). Its last step
-(`export_robot_profile`) writes `dynamics.yaml` and `ur_gravity.yaml` in the profile. It is not a dependency of this driver.
+with the UR model. For the identified model, identify the robot with
+[`ur_dynamics_identification`](https://github.com/ARSControl/ur_dynamics_identification) ("New Robot"): it writes
+`robot.yaml`, `dynamics.yaml` and `ur_gravity.yaml` in its own `config/robots/<name>/`. **Copy these files to
+`config/robots/<name>/` of this package** and rebuild. The identification package is not a dependency of this driver.
 
 ## Joint Trajectory Controller
 
