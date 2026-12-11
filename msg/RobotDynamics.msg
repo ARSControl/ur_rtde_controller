@@ -22,3 +22,7 @@ float64[6] friction_compensation   # Identified friction compensation (friction_
 float64[6] gravity_correction      # g_id(q) - g_UR(q) (gravity_correction)
 float64[6] torque_sent             # Sent in the PREVIOUS cycle: saturated command + friction_compensation + gravity_correction
                                    # (the UR controller then adds its gravity g_UR and, with friction_model "ur", its friction compensation)
+
+float64 payload_mass               # Active payload set on the robot (PolyScope / set_target_payload) [kg]; "identified": included in mass_matrix and coriolis
+float64[3] payload_cog             # Payload center of mass in the flange frame [m]
+float64[6] payload_inertia         # Payload inertia about the center of mass, flange frame axes [Ixx, Iyy, Izz, Ixy, Ixz, Iyz] [kg m^2]

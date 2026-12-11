@@ -95,6 +95,7 @@ URDynamicModel::URDynamicModel(const std::string &parameters_file)
                    I(2), I(4), I(5);
         model_.inertias[i + 1] = pinocchio::Inertia(mass, com, inertia);
     }
+    payload_model_ = model_;
     data_ = pinocchio::Data(model_);
 
     // Rotor Inertia and Friction
@@ -108,9 +109,22 @@ URDynamicModel::URDynamicModel(const std::string &parameters_file)
     if (friction["viscous_saturating"]) viscous_saturating_ = readVector<6>(friction["viscous_saturating"], "friction.viscous_saturating");
 }
 
+void URDynamicModel::setPayload(double mass, const Eigen::Vector3d &com, const Vector6 &inertia)
+{
+    if (!std::isfinite(mass) || mass < 0.0 || !com.allFinite() || !inertia.allFinite()) throw std::invalid_argument("Invalid Payload");
+    Eigen::Matrix3d I;
+    I << inertia(0), inertia(3), inertia(4),
+         inertia(3), inertia(1), inertia(5),
+         inertia(4), inertia(5), inertia(2);
+
+    // Payload Inertia in the Flange Frame -> Link 6 (Joint 6) Frame
+    const pinocchio::SE3 &flange = model_.frames[flange_frame_].placement;
+    payload_model_.inertias[6] = model_.inertias[6] + flange.act(pinocchio::Inertia(mass, com, I));
+}
+
 Matrix6 URDynamicModel::massMatrix(const Vector6 &q) const
 {
-    pinocchio::crba(model_, data_, q);
+    pinocchio::crba(payload_model_, data_, q);
     Matrix6 M = data_.M;
     M.triangularView<Eigen::StrictlyLower>() = M.transpose().triangularView<Eigen::StrictlyLower>();
     M.diagonal() += rotor_inertia_;
@@ -119,7 +133,7 @@ Matrix6 URDynamicModel::massMatrix(const Vector6 &q) const
 
 Vector6 URDynamicModel::coriolis(const Vector6 &q, const Vector6 &dq) const
 {
-    return pinocchio::computeCoriolisMatrix(model_, data_, q, dq) * dq;
+    return pinocchio::computeCoriolisMatrix(payload_model_, data_, q, dq) * dq;
 }
 
 Vector6 URDynamicModel::gravity(const Vector6 &q) const

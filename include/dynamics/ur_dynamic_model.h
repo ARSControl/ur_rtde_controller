@@ -27,9 +27,14 @@ class URDynamicModel {
 
         explicit URDynamicModel(const std::string &parameters_file);
 
-        Matrix6 massMatrix(const Vector6 &q) const;                     // including the rotor inertia
-        Vector6 coriolis(const Vector6 &q, const Vector6 &dq) const;    // C(q, dq) dq
-        Vector6 gravity(const Vector6 &q) const;                        // g(q)
+        // Payload on the flange (as set on the robot): mass [kg], CoM in the flange frame [m], inertia about the CoM, flange
+        // frame axes [Ixx, Iyy, Izz, Ixy, Ixz, Iyz] [kg m^2]. Added to the link 6 inertia in massMatrix and coriolis only:
+        // gravity is the arm without payload (the UR controller compensates the payload gravity in torque mode)
+        void setPayload(double mass, const Eigen::Vector3d &com, const Vector6 &inertia);
+
+        Matrix6 massMatrix(const Vector6 &q) const;                     // including the rotor inertia and the payload
+        Vector6 coriolis(const Vector6 &q, const Vector6 &dq) const;    // C(q, dq) dq, including the payload
+        Vector6 gravity(const Vector6 &q) const;                        // g(q), without payload
 
         // Friction, with at least min_coulomb_smoothing as tanh smoothing of the Coulomb term [rad/s]
         Vector6 friction(const Vector6 &dq, const Vector6 &min_coulomb_smoothing = Vector6::Zero()) const;
@@ -43,7 +48,8 @@ class URDynamicModel {
     private:
 
         std::string robot_name_;
-        pinocchio::Model model_;
+        pinocchio::Model model_;            // arm without payload
+        pinocchio::Model payload_model_;    // arm with the payload on link 6 (same structure: shares data_)
         mutable pinocchio::Data data_;
         pinocchio::FrameIndex flange_frame_ = 0;
 

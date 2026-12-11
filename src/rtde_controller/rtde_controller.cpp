@@ -1219,6 +1219,25 @@ void RTDEController::publishTorqueModeActive(bool active)
     torque_mode_active_pub_ -> publish(msg);
 }
 
+void RTDEController::updatePayload()
+{
+    const double mass = rtde_receive_ -> getPayload();
+    const std::vector<double> cog = rtde_receive_ -> getPayloadCog();
+    const std::vector<double> inertia = rtde_receive_ -> getPayloadInertia();
+    if (cog.size() != 3) throw std::runtime_error("Unexpected Payload CoG Size");
+    if (inertia.size() != 6) throw std::runtime_error("Unexpected Payload Inertia Size (PolyScope >= 5.10 Required)");
+
+    const Eigen::Vector3d cog_ = Eigen::Map<const Eigen::Vector3d>(cog.data());
+    const Vector6 inertia_ = Eigen::Map<const Vector6>(inertia.data());
+    if (mass == payload_mass_ && cog_ == payload_cog_ && inertia_ == payload_inertia_) return;
+
+    payload_mass_ = mass; payload_cog_ = cog_; payload_inertia_ = inertia_;
+    if (identified_model_) identified_model_ -> setPayload(mass, cog_, inertia_);
+    std::ostringstream oss;
+    oss << "Payload: " << mass << " kg | CoG [" << cog_.transpose() << "] m | Inertia [" << inertia_.transpose() << "] kg m^2";
+    RCLCPP_WARN(get_logger(), "%s\n", oss.str().c_str());
+}
+
 void RTDEController::publishRobotDynamics(const std::vector<double> &q, const std::vector<double> &dq, const std::vector<double> &tau,
                                           const TorqueCompensation &compensation, const std::vector<double> &torque_sent)
 {
@@ -1232,6 +1251,9 @@ void RTDEController::publishRobotDynamics(const std::vector<double> &q, const st
     // Mass Matrix, Coriolis and TCP Jacobians: Identified Model (Computed Here, Same Kinematics as the Controller, TCP
     // Offset Read at Torque Mode Start) or Robot Controller (One Request per Quantity, ~4 ms Each -> Slow Control Cycle)
     msg.dynamics_model = identified_dynamics_ ? "identified" : "ur";
+    msg.payload_mass = payload_mass_;
+    for (size_t i = 0; i < 3; i++) msg.payload_cog[i] = payload_cog_(i);
+    for (size_t i = 0; i < 6; i++) msg.payload_inertia[i] = payload_inertia_(i);
     if (identified_dynamics_)
     {
         const Vector6 q_ = Eigen::Map<const Vector6>(q.data()), dq_ = Eigen::Map<const Vector6>(dq.data());
@@ -1318,6 +1340,9 @@ void RTDEController::torqueControlLoop()
             const std::vector<double> dq  = rtde_receive_ -> getActualQd();
             const std::vector<double> tau = rtde_receive_ -> getActualCurrentAsTorque();
             if (q.size() != 6 || dq.size() != 6 || tau.size() != 6) throw std::runtime_error("Unexpected Robot State Size");
+
+            // Active Payload (Changes Applied to the Identified Model)
+            updatePayload();
 
             // Model-Based Compensation on This State, then Publish the Robot State and Dynamics for the External Controller
             const TorqueCompensation compensation = computeTorqueCompensation(q, dq);

@@ -116,6 +116,10 @@ class RTDEController : public rclcpp::Node {
         std::unique_ptr<dynamics::URDynamicModel> ur_gravity_model_;   // gravity g_UR of the UR controller
         bool identified_dynamics_ = false;                                            // mass_matrix / coriolis / Jacobians from the identified model
         Eigen::Vector3d tcp_offset_ = Eigen::Vector3d::Zero();                        // TCP position in the flange frame (read at torque mode start)
+        // Active payload set on the robot (read via RTDE at every torque mode cycle; identified model: added to M and C)
+        double payload_mass_ = -1.0;   // < 0: not read yet
+        Eigen::Vector3d payload_cog_ = Eigen::Vector3d::Zero();
+        Vector6 payload_inertia_ = Vector6::Zero();
 
         // Model-Based Compensation Settings -> Changed at Runtime (Parameters / Services), Read by the Torque Thread
         struct CompensationSettings {
@@ -257,6 +261,7 @@ class RTDEController : public rclcpp::Node {
             std::vector<double> viscous_scale, coulomb_scale;   // UR friction compensation scales for directTorque
         };
         TorqueCompensation computeTorqueCompensation(const std::vector<double> &q, const std::vector<double> &dq);
+        void updatePayload();
         void publishRobotDynamics(const std::vector<double> &q, const std::vector<double> &dq, const std::vector<double> &tau,
                                   const TorqueCompensation &compensation, const std::vector<double> &torque_sent);
         void stopTorqueMode();
