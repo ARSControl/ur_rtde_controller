@@ -1,6 +1,6 @@
-# Identification cell of the robot profile ur10e_arscontrol (ur_dynamics_identification): what depends on WHERE this
+# Identification cell of the robot profile ur10e (ur_dynamics_identification): what depends on WHERE this
 # UR10e stands. The robot model (DH, torques, parameter bounds, friction model) comes from the include.
-#   ros2 run ur_dynamics_identification generate_excitation ur10e_arscontrol excitation
+#   ros2 run ur_dynamics_identification generate_excitation ur10e excitation
 #
 # Directions: UR controller base frame (the ROS base_link is rotated 180 deg about z: x and y flipped).
 

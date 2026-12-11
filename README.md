@@ -88,15 +88,16 @@ A robot profile collects everything that belongs to one physical robot, in `conf
 `robot:=<name>` loads the profile; the launch file prints what it found. Precedence: node defaults < files found in the
 profile < `robot.yaml` < launch arguments given explicitly (e.g. `robot:=<name> gravity_correction:=false`).
 Profiles folder: `robots_dir:=<folder>`, else the environment variable `UR_ROBOTS_DIR`, else `config/robots` of this
-package as installed (rebuild after changing a profile). With
-`export UR_ROBOTS_DIR=~/ur_ws/src/ur_rtde_controller/config/robots` the driver and the identification tools use the
-profiles of the source folder directly. Without `robot` the launch requires `ROBOT_IP`.
+package. The build installs `config/robots` as a **link to the source folder**: profiles created or updated by
+`ur_dynamics_identification` (`identify_robot <name> --init <model> --ip <ip>`, identification results) land in this
+repository and are used at the next launch, without a rebuild. `-DUR_ROBOTS_INSTALL_COPY=ON` installs a copy instead
+(deployment without the sources). Without `robot` the launch requires `ROBOT_IP`.
 
 Profiles in this repository:
 
 | Name | Robot | IP | Identified model |
 | --- | --- | --- | --- |
-| `ur10e_arscontrol` | UR10e, ARSControl lab (PolyScope 5.26, no F/T sensor) | 192.168.2.40 | yes (2026-12-04) |
+| `ur10e` | UR10e, ARSControl lab (PolyScope 5.26, no F/T sensor) | 192.168.2.40 | yes (2026-12-04) |
 
 New profile: create the folder with a `robot.yaml` (copy an existing one and change `ROBOT_IP`): the driver works
 with the UR model. To identify the robot, follow "New Robot" in
@@ -144,7 +145,7 @@ The driver can use a dynamic model identified on your robot: a YAML parameter fi
 
 Torque sent to the robot: `clamp(command, torque_limits) + friction_compensation + gravity_correction` (the UR controller then adds `g_UR` and, with `friction_model: ur`, its own friction compensation). `RobotDynamics` reports `dynamics_model`, `friction_compensation`, `gravity_correction` and `torque_sent` (sent in the previous cycle). With both compensations on and `dynamics_model: identified`, the robot seen from the command is `M(q) ddq + C(q, dq) dq ≈ tau_cmd + tau_ext` with the identified `M` and `C`, up to the friction left by the scale.
 
-    ros2 launch ur_rtde_controller rtde_controller.launch.py robot:=ur10e_arscontrol      # profile: all of the below
+    ros2 launch ur_rtde_controller rtde_controller.launch.py robot:=ur10e      # profile: all of the below
 
     ros2 launch ur_rtde_controller rtde_controller.launch.py ROBOT_IP:=<ip> ft_sensor:=false \
         dynamics_parameters_file:=<dir>/dynamics.yaml ur_gravity_parameters_file:=<dir>/ur_gravity.yaml \

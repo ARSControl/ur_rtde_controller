@@ -1,7 +1,7 @@
 # Robot profile: UR10e, ARSControl lab (PolyScope 5.26, no F/T sensor, no tool)
 #
 # Driver parameters of this robot (ROS 2 parameter file). The launch file loads it with
-#   ros2 launch ur_rtde_controller rtde_controller.launch.py robot:=ur10e_arscontrol
+#   ros2 launch ur_rtde_controller rtde_controller.launch.py robot:=ur10e
 # and also loads dynamics.yaml / ur_gravity.yaml of this folder when present (identified model, friction and gravity
 # correction on). Launch arguments given explicitly override the values below.
 /**:

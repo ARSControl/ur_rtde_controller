@@ -124,7 +124,26 @@ install(DIRECTORY
   launch
   config
   DESTINATION share/${PROJECT_NAME}/
+  PATTERN "robots" EXCLUDE
 )
+
+# Robot Profiles: share/<pkg>/config/robots is a link to the source folder, so that new profiles and identification
+# results (written by ur_dynamics_identification) land in this repository without a rebuild.
+# -DUR_ROBOTS_INSTALL_COPY=ON installs a copy instead (deployment without the sources)
+option(UR_ROBOTS_INSTALL_COPY "Install a copy of config/robots instead of a link to the source folder" OFF)
+if(UR_ROBOTS_INSTALL_COPY)
+  install(DIRECTORY config/robots DESTINATION share/${PROJECT_NAME}/config)
+else()
+  install(CODE "
+    set(link \"\$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/share/${PROJECT_NAME}/config/robots\")
+    if(EXISTS \"\${link}\" AND NOT IS_SYMLINK \"\${link}\")
+      file(REMOVE_RECURSE \"\${link}\")
+    endif()
+    file(MAKE_DIRECTORY \"\$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/share/${PROJECT_NAME}/config\")
+    file(CREATE_LINK \"${CMAKE_CURRENT_SOURCE_DIR}/config/robots\" \"\${link}\" SYMBOLIC)
+    message(STATUS \"Robot profiles: \${link} -> ${CMAKE_CURRENT_SOURCE_DIR}/config/robots\")
+  ")
+endif()
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
