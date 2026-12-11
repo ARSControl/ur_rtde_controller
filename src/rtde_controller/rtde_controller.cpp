@@ -1075,7 +1075,7 @@ bool RTDEController::startTorqueModeCallback(const std::shared_ptr<std_srvs::srv
     torque_thread_ = std::thread(&RTDEController::torqueControlLoop, this);
     publishTorqueModeActive(true);
 
-    RCLCPP_WARN(get_logger(), "Torque Mode Started -> Waiting for Commands on /ur_rtde/controllers/torque_controller/command\n");
+    RCLCPP_WARN(get_logger(), "Torque Mode Started -> Zero Torque until Commands Arrive on /ur_rtde/controllers/torque_controller/command\n");
     response->success = true;
     return true;
 }
@@ -1290,9 +1290,8 @@ void RTDEController::publishRobotDynamics(const std::vector<double> &q, const st
 
 void RTDEController::torqueControlLoop()
 {
-    const auto start_time = std::chrono::steady_clock::now();
     std::vector<double> torque(6, 0.0), torque_sent(6, 0.0);
-    bool command_received = false;
+    bool zero_torque = true;
     int missed_cycles = 0;
     std::string exit_reason;
 
@@ -1336,17 +1335,20 @@ void RTDEController::torqueControlLoop()
                 }
             }
 
-            // Watchdog -> Hold the Last Command for torque_watchdog_cycles, then Exit
-            if (new_command) {command_received = true; missed_cycles = 0;}
-            else if (command_received && ++missed_cycles > torque_watchdog_cycles_) {exit_reason = "Watchdog -> No Torque Command for " + std::to_string(missed_cycles) + " Cycles"; break;}
-
-            // Wait for the First Command -> Robot Stays in Position Control
-            if (!command_received)
+            // Watchdog -> Hold the Last Command for torque_watchdog_cycles, then Zero Torque (Torque Mode Stays Active)
+            // Zero Torque also Before the First Command: the Robot Can Be Moved by Hand (Gravity and Friction Compensated)
+            if (new_command)
             {
-                if (std::chrono::duration<double>(std::chrono::steady_clock::now() - start_time).count() > TORQUE_MODE_START_TIMEOUT) {exit_reason = "No Torque Command Received after Start"; break;}
-                rtde_control_ -> waitPeriod(t_cycle_start);
-                continue;
+                if (zero_torque) RCLCPP_WARN(get_logger(), "Torque Commands Received\n");
+                missed_cycles = 0;
+                zero_torque = false;
             }
+            else if (!zero_torque && ++missed_cycles > torque_watchdog_cycles_)
+            {
+                RCLCPP_WARN(get_logger(), "Watchdog -> No Torque Command for %d Cycles -> Zero Torque\n", missed_cycles);
+                zero_torque = true;
+            }
+            if (zero_torque) std::fill(torque.begin(), torque.end(), 0.0);
 
             // Saturate the Torque Command, then Add the Model-Based Compensation (Identified Friction, Gravity Correction)
             std::vector<double> torque_command(6);

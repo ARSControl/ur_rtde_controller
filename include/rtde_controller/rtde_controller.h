@@ -76,7 +76,6 @@
 #define TRAJECTORY_TIMEOUT_FACTOR 1.1
 #define TRAJECTORY_MIN_SETTLING_TIME 3.0
 
-#define TORQUE_MODE_START_TIMEOUT 1.0
 
 class RTDEController : public rclcpp::Node {
 
